@@ -1,4 +1,4 @@
-const { load } = require('cheerio');
+const { parse } = require('node-html-parser');
 const { mkdir, readFile, writeFile, rename } = require('node:fs/promises');
 const path = require('node:path');
 const { request } = require('./sources');
@@ -6,25 +6,23 @@ const { request } = require('./sources');
 const { topic, addImage, pageOrder } = require('./pictures');
 
 function lastPage(html) {
-  const $ = load(html);
-  const pages = $('[rel="last"], .ipsPagination_last a').map((_, el) =>
-    Number($(el).attr('data-page') || $(el).attr('href')?.match(/\/page\/(\d+)/)?.[1])
-  ).get().filter(Number.isSafeInteger);
+  const pages = parse(html).querySelectorAll('[rel="last"], .ipsPagination_last a').map(el =>
+    Number(el.getAttribute('data-page') || el.getAttribute('href')?.match(/\/page\/(\d+)/)?.[1])
+  ).filter(Number.isSafeInteger);
   if (!pages.length) throw new Error('Missing Prodota pagination');
   return Math.max(...pages);
 }
 
 function images(html) {
-  const $ = load(html);
+  const root = parse(html);
   const result = new Map();
-  const posts = $('[data-role="commentContent"]');
-  const bodies = posts.length ? posts : $('article .ipsType_richText').not('.ipsSignature');
-  bodies.find('img').each((_, el) => {
-    const img = $(el);
-    if (img.closest('blockquote, .ipsQuote, .ipsEmoji, .ipsEmoticon').length) return;
-    const src = img.attr('data-full-image') || img.attr('data-src') || img.attr('src');
+  const selector = root.querySelector('[data-role="commentContent"]')
+    ? '[data-role="commentContent"] img' : 'article .ipsType_richText:not(.ipsSignature) img';
+  for (const img of root.querySelectorAll(selector)) {
+    if (img.closest('blockquote, .ipsQuote, .ipsEmoji, .ipsEmoticon')) continue;
+    const src = img.getAttribute('data-full-image') || img.getAttribute('data-src') || img.getAttribute('src');
     addImage(result, src);
-  });
+  }
   return [...result.entries()].reverse();
 }
 
