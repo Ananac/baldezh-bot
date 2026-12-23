@@ -110,7 +110,35 @@ export async function forum(page = 0) {
   return data;
 }
 
+// Only download from known image hosts. Never follow a forum link to another origin.
+export async function preparePhoto(url) {
+  const src = new URL(url);
+  if (src.protocol !== 'https:' || src.port || src.username || src.password ||
+      !/^(?:r\d+\.yaplakal\.ru|cs\d+\.pikabu\.ru|i\.imgur\.com|prodota\.ru)$/.test(src.hostname)) return url;
+  const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(2800) });
+  const type = response.headers.get('content-type')?.split(';')[0];
+  const limit = 8 * 1024 * 1024;
+  if (!response.ok || !['image/jpeg', 'image/png', 'image/webp'].includes(type) ||
+      Number(response.headers.get('content-length')) > limit || !response.body) {
+    await response.body?.cancel();
+    throw new Error('Invalid image response');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > limit) throw new Error('Image too large');
+    chunks.push(chunk);
+  }
+  if (!size) throw new Error('Empty image');
+  return new Blob(chunks, { type });
+}
+
+const cooldown = new Map();
+
 export async function prodota(ctx, db, get = forum, random = Math.random) {
+  const start = Date.now();
+  const failedHosts = new Set();
   const chat = ctx.chat.id;
   const query = (sql, ...args) => db.prepare(sql).bind(chat, ...args);
   const history = await query('SELECT image FROM pictures WHERE chat=? AND (reserved=0 OR reserved>?)',
@@ -128,8 +156,10 @@ export async function prodota(ctx, db, get = forum, random = Math.random) {
       continue;
     }
     const options = entries.filter(([key]) => !seen.has(key));
-    while (options.length) {
+    while (options.length && Date.now() - start < 16000) {
       const [[key, url]] = options.splice(Math.floor(random() ** 2 * options.length), 1);
+      const host = new URL(url).hostname;
+      if (failedHosts.has(host) || cooldown.get(host) > Date.now()) continue;
       seen.add(key);
       const now = Date.now();
       // A unique row reserves the image across Worker instances until Telegram replies.
@@ -137,11 +167,22 @@ export async function prodota(ctx, db, get = forum, random = Math.random) {
         'ON CONFLICT(chat,image) DO UPDATE SET reserved=excluded.reserved WHERE reserved BETWEEN 1 AND ?',
         key, now, now - 60000).run();
       if (!claim.meta.changes) continue;
+      let photo;
       try {
-        await ctx.replyWithPhoto(url);
+        photo = await preparePhoto(url);
+        await ctx.replyWithPhoto(photo);
       } catch (error) {
+        console.warn('pd', photo ? 'telegram' : 'download', host, error.name, error.code);
+        if (!photo && error.name === 'TimeoutError') {
+          if (cooldown.size >= 50) cooldown.delete(cooldown.keys().next().value);
+          cooldown.set(host, Date.now() + 120000);
+        }
+        // A timed-out Telegram request may already have delivered the photo.
+        if (photo && error.name === 'TimeoutError') throw error;
         await query('DELETE FROM pictures WHERE chat=? AND image=? AND reserved=?', key, now).run();
-        if (error.code !== 400 || ++attempts >= 6) throw error;
+        if (photo && error.code !== 400) throw error;
+        if (++attempts >= 6) throw error;
+        failedHosts.add(host);
         continue;
       }
       await db.batch([
@@ -149,8 +190,10 @@ export async function prodota(ctx, db, get = forum, random = Math.random) {
         query('DELETE FROM pictures WHERE chat=? AND id <= (SELECT id FROM pictures WHERE chat=? ' +
           'ORDER BY id DESC LIMIT 1 OFFSET 500)', chat),
       ]);
+      console.log('pd sent', page, host, Date.now() - start, 'ms');
       return;
     }
+    if (Date.now() - start >= 16000) break;
   }
   throw new Error('No unseen photos');
 }

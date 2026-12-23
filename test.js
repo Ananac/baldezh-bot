@@ -143,3 +143,28 @@ test('Стетхем preserves the format and falls back on missing authors', as
     '<h1 class="b-quote__text">Новая цитата</h1><h2 class="b-quote__category"><a>Автор,\n <small>2&nbsp;830 цитат</small></a></h2>'));
   assert.deepEqual(await chat()('Стетхем'), ['reply', 'Новая цитата\n\nАвтор']);
 });
+
+test('pd retries another host after download timeout and uploads a file', async t => {
+  const { prodota, preparePhoto } = await import('./worker-sources.mjs');
+  const calls = [];
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.redirect, 'manual');
+    calls.push(url);
+    if (calls.length === 1) throw new DOMException('Timeout', 'TimeoutError');
+    return new Response('photo', { headers: { 'content-type': 'image/jpeg' } });
+  });
+  const unknown = 'https://i.imgur.com.example.org/a.jpg';
+  assert.equal(await preparePhoto(unknown), unknown);
+  const db = { prepare: () => ({ bind: () => ({
+    all: async () => ({ results: [] }), run: async () => ({ meta: { changes: 1 } }),
+  }) }), batch: async () => {} };
+  const sent = [];
+  const entries = [['a', 'https://r00.yaplakal.ru/1.jpg'], ['b', 'https://r00.yaplakal.ru/2.jpg'],
+    ['c', 'https://cs2.pikabu.ru/3.jpg']];
+  await prodota({ chat: { id: 1 }, replyWithPhoto: async photo => sent.push(photo) },
+    db, async page => page ? entries : 1, () => 0.2);
+  assert.equal(calls.length, 2);
+  assert.equal(sent.length, 1);
+  assert.equal(await sent[0].text(), 'photo');
+});

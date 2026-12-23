@@ -25,11 +25,14 @@ function context(env, message) {
     replyWithAnimation: (animation, options) => send('sendAnimation', { animation, ...options }),
     async replyWithPhoto(photo, options) {
       if (typeof photo === 'string') return send('sendPhoto', { photo, ...options });
-      const asset = await env.ASSETS.fetch('https://assets.local/' + photo.file);
-      if (!asset.ok) throw new Error('Missing asset');
+      if (!(photo instanceof Blob)) {
+        const asset = await env.ASSETS.fetch('https://assets.local/' + photo.file);
+        if (!asset.ok) throw new Error('Missing asset');
+        photo = await asset.blob();
+      }
       const form = new FormData();
       for (const [key, value] of Object.entries({ ...target, ...options })) form.set(key, value);
-      form.set('photo', await asset.blob(), 'photo.jpg');
+      form.set('photo', photo, 'photo.' + (photo.type.split('/')[1] || 'jpg'));
       return telegram(env, 'sendPhoto', form);
     },
   };
